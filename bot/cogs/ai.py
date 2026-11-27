@@ -29,7 +29,12 @@ async def system_prompt(user_id: int, user_name: str, owner: bool) -> str:
     return (
         "You are an AI assistant living in Discord, owned by one person.\n"
         f"# Persona\n{await memory.get_persona()}\n\n"
-        f"Current time: {now}. You are talking with {who}. Messages from guests are prefixed with [name]. "
+        f"Current time: {now}. The latest message is from {user_name}, {who}. "
+        "Several people can share one conversation (others continue it with a button), so every user message "
+        "starts with a speaker tag like [display name | owner] or [display name | guest]. "
+        "Keep track of who said what, never attribute one person's words or requests to another, "
+        "and answer the person who sent the latest message (address them by name when it helps). "
+        "Don't put a speaker tag in your own replies. "
         "Reply in the user's language, concisely, using Discord markdown. "
         "Use tools when they help: web search for anything recent or factual, fetch_url for links, "
         "get_weather, convert_currency, reminders. Cite sources briefly when you searched.\n"
@@ -44,6 +49,15 @@ async def system_prompt(user_id: int, user_name: str, owner: bool) -> str:
         "Guests never see the owner's personal memories; don't reveal private details about the owner to them.\n\n"
         + await memory.context(user_id, user_name, owner)
     )
+
+
+def speaker(user) -> str:
+    """대화 기록에 남길 화자 표시. 여러 사람이 같은 대화에 끼어도 모델이 구분할 수 있게 함"""
+    tag = "owner" if user.id == config.OWNER_ID else "guest"
+    name = user.display_name
+    if getattr(user, "name", None) and user.name != name:
+        name += f" (@{user.name})"
+    return f"[{name} | {tag}]"
 
 
 def chunks(text: str, n: int = 1990) -> list[str]:
@@ -190,6 +204,7 @@ class AI(commands.Cog):
         except discord.HTTPException as e:
             await interaction.edit_original_response(content=f"⚠️ 이미지 읽기 실패: {e}"[:1990])
             return
+        prompt = f"{speaker(interaction.user)} {prompt}"
         msgs = await self.history(cid) + [{"role": "user", "content": prompt, "images": urls}]
         first = True
 
@@ -314,6 +329,7 @@ class AI(commands.Cog):
         # 전달(Forward)된 메시지도 내용을 읽음
         snaps = getattr(message, "message_snapshots", None) or []
         content = message.content or "\n".join(f"(전달된 메시지) {s.content}" for s in snaps) or "이 이미지 봐줘"
+        content = f"{speaker(message.author)} {content}"
         atts = list(message.attachments) + [a for s in snaps for a in s.attachments]
         cid = message.channel.id
         msgs = await self.history(cid) + [{"role": "user", "content": content, "images": await to_data_urls(atts)}]
@@ -377,8 +393,7 @@ class AskModal(discord.ui.Modal, title="AI에게 묻기"):
         quoted = q if len(q) <= 300 else q[:300] + "…"
         # 입력창 내용은 남들에게 안 보이므로 답변 위에 질문을 같이 보여줌
         head = "> " + quoted.replace("\n", "\n> ") + f"\n> — {name}\n"
-        text = q if interaction.user.id == config.OWNER_ID else f"[{name}] {q}"
-        await cog.run_chat(interaction, text, head=head)
+        await cog.run_chat(interaction, q, head=head)
 
 
 class ChatButtons(discord.ui.View):
